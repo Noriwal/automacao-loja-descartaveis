@@ -1,89 +1,79 @@
-# Instruções para Importar Fluxos no N8N
+# Instalar e testar o atendimento
 
-Para importar os fluxos de trabalho (workflows) no N8N, siga os passos abaixo:
+O fluxo [Loja Descartáveis | Atendimento WhatsApp](workflows/workflow_n8n_webhook_principal_limpo.json) usa nós nativos do n8n. O webhook recebe mensagens privadas da instância da loja. A primeira entrega de cada mensagem é registrada no PostgreSQL; reentregas do mesmo evento são descartadas. O catálogo responde com dados do banco, e a OpenAI cuida da transcrição, da busca por foto, da voz e das respostas que não foram resolvidas pelo catálogo.
 
-1.  **Acesse a Interface do N8N:** Abra seu navegador e vá para `http://seu_ip_vps:5678` (substitua `seu_ip_vps` pelo IP ou domínio do seu servidor).
+## 1. Preparar o PostgreSQL
 
-2.  **Faça Login:** Insira seu nome de usuário e senha configurados durante a primeira inicialização do N8N.
+**VPS existente.** Crie um banco dedicado à loja ou use o banco da loja já existente. Execute `database/schema.sql` e depois `database/02-atendimento.sql` nesse banco. Conceda à credencial n8n acesso de leitura à tabela `products` e `categories`, acesso de leitura, inserção e atualização a `conversations`, acesso de leitura e inserção a `loja_handoffs` e uso da sequência de `conversations.id`.
 
-3.  **Crie um Novo Workflow ou Importe:**
-    *   **Para criar um novo workflow:** Clique em `New` no canto superior esquerdo e selecione `Workflow`.
-    *   **Para importar um workflow existente:** Se você tiver um arquivo JSON de um workflow, clique em `New` > `Workflow` e, em seguida, clique no ícone de "Upload" (seta para cima) ou arraste e solte o arquivo JSON na área de trabalho.
+**Instalação nova em Docker Compose.** Copie `.env.example` para `.env`. Preencha `POSTGRES_PASSWORD`, `N8N_ENCRYPTION_KEY` e `EVOLUTION_API_KEY` com valores aleatórios distintos. Use uma senha PostgreSQL hexadecimal (por exemplo, gerada por `openssl rand -hex 32`), pois ela também entra na URI da Evolution. Em Linux, prepare o volume local com `install -d -m 0700 n8n_data && sudo chown 1000:1000 n8n_data`. Execute `docker compose up -d`. O Postgres aplica o schema e a migração no primeiro início com o diretório de dados vazio. Use o editor em `http://localhost:5678`, ou configure a URL HTTPS do seu proxy em `N8N_WEBHOOK_URL`.
 
-4.  **Configure os Nós:**
-    *   **Webhook:** Adicione um nó `Webhook` e configure-o para receber requisições POST no caminho `/webhook/evolution`. Este será o endpoint que a Evolution API chamará.
-    *   **Credenciais:** Certifique-se de que as credenciais para a Evolution API e OpenAI estejam configuradas corretamente em `Settings` > `Credentials`.
-    *   **Nós da OpenAI:** Configure os nós `Chat Completions`, `Whisper`, `TTS` e `Vision` com suas respectivas credenciais e modelos.
-    *   **Nós de Banco de Dados:** Configure os nós de banco de dados para interagir com o PostgreSQL, utilizando as credenciais e o schema definidos.
+Para aplicar os scripts a um banco que já existe no Compose:
 
-5.  **Ative o Workflow:** Após configurar todos os nós e testar o fluxo, clique no botão `Active` no canto superior direito para ativar o workflow. Isso fará com que ele comece a escutar os webhooks e processar as mensagens.
+```bash
+docker compose exec -T postgres_db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < database/schema.sql
+docker compose exec -T postgres_db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < database/02-atendimento.sql
+```
 
-**Exemplo de Estrutura de Workflow (JSON):**
+Carregue `database/seed.sql` somente em um banco de testes. Em produção, cadastre os produtos reais. `stock_quantity = NULL` indica estoque a confirmar, zero indica sem estoque e `active = false` tira o produto da busca. Para envio de fotos, preencha `image_url` com a URL HTTPS acessível à Evolution.
 
-Você pode exportar workflows do N8N como arquivos JSON. Um exemplo de workflow para o recebimento de mensagens de texto pode ser:
+## 2. Importar e conectar as credenciais
+
+Importe o JSON do fluxo principal. No nó **Configuração**, ajuste a URL da Evolution, o nome da instância da loja e o nome comercial. No Compose deste projeto, a URL interna para o n8n é `http://evolution:8080`. Na VPS existente, use o endereço que o seu contêiner n8n consegue alcançar. Use a instância dedicada à loja para preservar os webhooks de outros bots.
+
+| Credencial no n8n | Tipo | Valor |
+| --- | --- | --- |
+| PostgreSQL Loja | Postgres | Banco do catálogo, usuário, senha e host. No Compose, o host é `postgres_db` e a porta é `5432`. |
+| Webhook Loja | Header Auth | Nome `X-Loja-Webhook` e um segredo próprio para o webhook |
+| Evolution Loja | Header Auth | Nome `apikey` e chave da Evolution |
+| OpenAI Loja | Header Auth | Nome `Authorization` e valor `Bearer SUA_CHAVE` |
+
+Selecione a credencial correspondente em cada nó. Em uma instância que já usa a rota `bot`, escolha uma rota exclusiva no nó **Webhook Principal**, como `loja-descartaveis`.
+
+## 3. Ligar a Evolution ao n8n
+
+Conecte o WhatsApp da loja à instância Baileys da Evolution. Publique o workflow e configure o webhook **dessa instância** para o evento `MESSAGES_UPSERT`. Use a URL de produção do nó, por padrão `https://SEU_N8N/webhook/bot`. No Compose, a Evolution pode acessar `http://n8n:5678/webhook/bot` pela rede interna.
+
+Configure **Webhook por eventos** e **Webhook Base64** como desativados. A mídia é obtida pelo identificador da mensagem, na API da Evolution. Defina o cabeçalho `X-Loja-Webhook` com o mesmo segredo da credencial **Webhook Loja**. Em versões com API v2 compatível, a configuração pode ser enviada por `POST /webhook/set/{instance}` com autenticação `apikey` e este corpo:
 
 ```json
 {
-  "nodes": [
-    {
-      "parameters": {
-        "path": "webhook/evolution",
-        "httpMethod": "POST",
-        "responseMode": "lastNode",
-        "options": {}
-      },
-      "name": "Webhook Evolution API",
-      "type": "n8n-nodes-base.webhook",
-      "typeVersion": 1,
-      "position": [250, 300]
-    },
-    {
-      "parameters": {
-        "model": "gpt-4o",
-        "messages": [
-          {
-            "role": "system",
-            "content": "{{ $("Prompt do Agente").data.text }}"
-          },
-          {
-            "role": "user",
-            "content": "{{ $("Webhook Evolution API").json.body.messages[0].body }}"
-          }
-        ],
-        "options": {}
-      },
-      "name": "OpenAI GPT",
-      "type": "n8n-nodes-base.openAiChatCompletion",
-      "typeVersion": 1,
-      "position": [500, 300]
-    },
-    {
-      "parameters": {
-        "chatId": "{{ $("Webhook Evolution API").json.body.messages[0].from }}",
-        "text": "{{ $("OpenAI GPT").json.choices[0].message.content }}",
-        "options": {}
-      },
-      "name": "Enviar Resposta WhatsApp",
-      "type": "n8n-nodes-base.whatsappSendText",
-      "typeVersion": 1,
-      "position": [750, 300]
-    }
-  ],
-  "connections": {
-    "Webhook Evolution API": [
-      [
-        "OpenAI GPT",
-        0
-      ]
-    ],
-    "OpenAI GPT": [
-      [
-        "Enviar Resposta WhatsApp",
-        0
-      ]
-    ]
-  ]
+  "webhook": {
+    "enabled": true,
+    "url": "https://SEU_N8N/webhook/bot",
+    "byEvents": false,
+    "base64": false,
+    "events": ["MESSAGES_UPSERT"],
+    "headers": { "X-Loja-Webhook": "SEGREDO_DO_WEBHOOK" }
+  }
 }
 ```
 
-**Observação:** Este é um exemplo simplificado. Os workflows reais podem ser mais complexos, envolvendo nós de banco de dados, lógica condicional e outros serviços da OpenAI (Whisper, TTS, Vision).
+Se já houver um webhook nessa instância, revise o destino e os eventos antes de alterá-lo. O webhook da loja precisa receber o formato padrão da Evolution para `messages.upsert`.
+
+## 4. Testar com um número de homologação
+
+| Teste | Resultado esperado |
+| --- | --- |
+| Enviar “Vocês têm copos de 200 ml?” | Produto de 200 ml, preço e situação do estoque do catálogo |
+| Enviar “Manda foto do copo 200 ml” | Foto da primeira opção com legenda, se cadastrada |
+| Enviar áudio pedindo um item | Transcrição, busca e resposta em voz. Se a síntese falhar, envia texto |
+| Enviar uma foto de um produto | Sugestões parecidas do catálogo, conforme a identificação da foto |
+| Reenviar o mesmo evento com o mesmo ID | Uma única resposta do bot |
+| Enviar mensagem pelo próprio número da loja ou em grupo | O bot ignora a mensagem |
+| Enviar “Quero falar com um atendente”, seguido de outra pergunta | A primeira mensagem abre um protocolo e a seguinte fica registrada para a equipe, sem resposta automática |
+
+O webhook confirma o recebimento imediatamente. A confirmação do envio ao WhatsApp é verificada separadamente, pelo ID retornado pela Evolution. Em caso de falha de envio, a execução do n8n fica com erro e a mensagem original continua no histórico. Confira a entrega antes de tentar um reenvio manual. Execuções bem-sucedidas são descartadas pelo workflow; restrinja o acesso às execuções com erro, pois elas podem conter dados dos clientes.
+
+## Fila de atendimento humano
+
+A equipe pode consultar os protocolos abertos pelo banco e continuar o atendimento no WhatsApp da loja. O protocolo exibe o número ao cliente. Para consultar:
+
+```sql
+SELECT id, customer_whatsapp_id, opened_at
+FROM loja_handoffs
+WHERE closed_at IS NULL
+ORDER BY opened_at;
+```
+
+Depois de encerrar o atendimento humano, preencha `closed_at` com `now()` no protocolo correspondente. As novas mensagens daquele cliente voltam a ser atendidas pelo bot.
