@@ -1,12 +1,12 @@
 -- Tabela de Categorias de Produtos
-CREATE TABLE categories (
+CREATE TABLE IF NOT EXISTS categories (
     id SERIAL PRIMARY KEY,
     name VARCHAR(255) NOT NULL UNIQUE,
     description TEXT
 );
 
 -- Tabela de Produtos
-CREATE TABLE products (
+CREATE TABLE IF NOT EXISTS products (
     id SERIAL PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
     description TEXT,
@@ -19,7 +19,7 @@ CREATE TABLE products (
 );
 
 -- Tabela de Histórico de Conversas
-CREATE TABLE conversations (
+CREATE TABLE IF NOT EXISTS conversations (
     id SERIAL PRIMARY KEY,
     customer_whatsapp_id VARCHAR(255) NOT NULL,
     message_id VARCHAR(255) NOT NULL UNIQUE,
@@ -33,7 +33,7 @@ CREATE TABLE conversations (
 );
 
 -- Índices para otimização de busca
-CREATE INDEX idx_products_name ON products(name);
-CREATE INDEX idx_products_category_id ON products(category_id);
-CREATE INDEX idx_conversations_customer_whatsapp_id ON conversations(customer_whatsapp_id);
-CREATE INDEX idx_conversations_timestamp ON conversations(timestamp);
+CREATE INDEX IF NOT EXISTS idx_products_name ON products(name);
+CREATE INDEX IF NOT EXISTS idx_products_category_id ON products(category_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_customer_whatsapp_id ON conversations(customer_whatsapp_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_timestamp ON conversations(timestamp);
